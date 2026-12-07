@@ -4,7 +4,7 @@
 //
 // Mirrors forgery/tether/extension/contract (types.go, errors.go,
 // handlers_*.go, manifest.yaml and llm.txt). Field names are the Go JSON tags.
-// All 24 intents are here: 10 queries and 14 commands. Every write changes the
+// All 29 intents are here: 15 queries and 14 commands. Every write changes the
 // state the next read answers from.
 //
 // The module is self-contained. The one thing it needs from server.mjs is the
@@ -35,6 +35,16 @@
 //     removes it from the next read. sessions.delete removes either.
 //   - Times in the seed are relative to module load, and resetTether()
 //     recomputes them.
+//   - subscriptions.list is built from the clients' filters: QoS 1 for an
+//     MQTT 5 session and 0 for a 3.1.1 one, no MQTT 5 options, except the
+//     gateway's broadcast filter, which carries a few so the page has some to
+//     show.
+//   - rates.get moves on its own: each tenant has a base rate that swings with
+//     the clock, sampled every 2 seconds like the broker's load interval, so
+//     a polled page sees new figures. A tenant with no clients sends nothing.
+//   - nodes.list is a single broker (clustered false, one row named
+//     "single") unless FIXTURE_TETHER_CELL=1, which makes it a cell of three
+//     nodes. In a cell quotas.get reports this node's share as a third.
 
 import { randomBytes } from "node:crypto"
 
@@ -102,6 +112,19 @@ function filterProblem(filter) {
 // ---------------------------------------------------------------------------
 // Seed
 // ---------------------------------------------------------------------------
+
+/** A retained message in the state: the projection's fields and the bytes. */
+function retainedMessage(topic, qos, payload, props) {
+  return { topic, qos, size: payload.length, payload, ...props }
+}
+
+/** 112 bytes that are not text: a firmware header stand-in. */
+function firmwareImage() {
+  const b = Buffer.alloc(112)
+  b.write("FWIM", 0, "latin1")
+  for (let i = 4; i < b.length; i++) b[i] = (i * 37) & 0xff
+  return b
+}
 
 function seedTetherState() {
   const now = Date.now()
@@ -226,8 +249,11 @@ function seedTetherState() {
     [
       TETHER_IDS.acme,
       [
-        { topic: "devices/boiler-01/status", size: 24, qos: 1 },
-        { topic: "broadcast/firmware", size: 112, qos: 0 },
+        retainedMessage("devices/boiler-01/status", 1, Buffer.from('{"online":true,"temp":71.5}'), {
+          contentType: "application/json",
+          payloadFormat: 1,
+        }),
+        retainedMessage("broadcast/firmware", 0, firmwareImage(), {}),
       ],
     ],
     [TETHER_IDS.globex, []],
@@ -238,7 +264,7 @@ function seedTetherState() {
     [TETHER_IDS.globex, { messagesIn: 640, messagesOut: 12 }],
   ])
 
-  return { tenants, devices, roles, clients, retained, traffic }
+  return { tenants, devices, roles, clients, retained, traffic, startedAt: now - 2 * day }
 }
 
 let tether = seedTetherState()
@@ -302,6 +328,67 @@ const projectRole = (r) => {
 }
 
 const projectRules = (r) => ({ roleSlug: r.slug, publish: [...r.publish], subscribe: [...r.subscribe] })
+
+const projectRetained = (r) => ({ topic: r.topic, size: r.size, qos: r.qos })
+
+// The most payload retained.get returns, as the contract's retainedPreviewBytes.
+const RETAINED_PREVIEW_BYTES = 64 * 1024
+
+function projectRetainedMessage(r) {
+  const head = r.payload.subarray(0, RETAINED_PREVIEW_BYTES)
+  const out = {
+    topic: r.topic,
+    qos: r.qos,
+    size: r.payload.length,
+    payload: head.toString("base64"),
+    truncated: r.payload.length > head.length,
+  }
+  if (r.contentType) out.contentType = r.contentType
+  if (r.payloadFormat !== undefined) out.payloadFormat = r.payloadFormat
+  return out
+}
+
+/** One row per filter of a client, the way subscriptions.list answers. */
+function projectSubscriptions(c) {
+  return c.subscriptions.map((filter) => {
+    const out = {
+      clientId: c.clientId,
+      filter,
+      qos: c.protocolVersion === 5 ? 1 : 0,
+      noLocal: false,
+      retainAsPublished: false,
+      retainHandling: 0,
+      connected: c.connected,
+    }
+    if (c.protocolVersion === 5 && filter === "broadcast/+") {
+      out.noLocal = true
+      out.retainHandling = 1
+      out.identifier = 3
+    }
+    return out
+  })
+}
+
+// The broker's MaxSessionExpiry default: 7 days.
+const BROKER_SESSION_EXPIRY = 7 * 24 * 3600
+// The broker samples its counters every 2 seconds.
+const LOAD_INTERVAL_MS = 2_000
+
+/**
+ * A tenant's rates at `ms`: a base that swings with the clock. Deterministic,
+ * so two reads in one load interval agree, as the broker's do.
+ */
+function tenantRates(tenantId, clientCount, ms) {
+  if (clientCount === 0) {
+    return { messagesInPerSec: 0, messagesOutPerSec: 0, bytesInPerSec: 0, bytesOutPerSec: 0 }
+  }
+  const base = tenantId === TETHER_IDS.acme ? 42 : 6
+  const t = Math.floor(ms / LOAD_INTERVAL_MS)
+  const swing = 1 + 0.35 * Math.sin(t / 5) + 0.1 * Math.sin(t / 1.7)
+  const msgIn = Math.round(base * swing * 10) / 10
+  const msgOut = Math.round(msgIn * 1.8 * 10) / 10
+  return { messagesInPerSec: msgIn, messagesOutPerSec: msgOut, bytesInPerSec: Math.round(msgIn * 180), bytesOutPerSec: Math.round(msgOut * 150) }
+}
 
 // ---------------------------------------------------------------------------
 // Handlers
@@ -478,10 +565,29 @@ export function createTetherHandlers(FixtureError) {
 
   const asCredentials = (d, password) => ({ device: projectDevice(d), username: d.keyId, password })
 
-  const TENANT_INVALIDATES = ["tenants.list", "tenants.get", "clients.list", "overview.stats"]
+  // The invalidations of manifest.yaml, intent by intent.
+  const TENANT_INVALIDATES = ["tenants.list", "tenants.get", "clients.list", "overview.stats", "quotas.get"]
   const DEVICE_INVALIDATES = ["devices.list", "devices.get"]
-  const GONE_INVALIDATES = ["devices.list", "devices.get", "clients.list", "overview.stats"]
+  const GONE_INVALIDATES = ["devices.list", "devices.get", "clients.list", "subscriptions.list", "overview.stats"]
   const ROLE_INVALIDATES = ["roles.list", "roles.topics.get"]
+  const SESSION_INVALIDATES = ["clients.list", "subscriptions.list", "overview.stats", "quotas.get"]
+
+  const clustered = () => process.env.FIXTURE_TETHER_CELL === "1"
+  const NODE_IDS = ["node-a", "node-b", "node-c"]
+
+  /** Every tenant's rates summed, at `ms`. */
+  function cellRates(ms) {
+    const sum = { messagesInPerSec: 0, messagesOutPerSec: 0, bytesInPerSec: 0, bytesOutPerSec: 0 }
+    for (const id of tether.tenants.keys()) {
+      const r = tenantRates(id, tenantClients(id).length, ms)
+      for (const key of Object.keys(sum)) sum[key] += r[key]
+    }
+    for (const key of Object.keys(sum)) sum[key] = Math.round(sum[key] * 10) / 10
+    return sum
+  }
+
+  /** The time the rates were read: the start of the current load interval. */
+  const sampledAt = (ms) => Math.floor(ms / LOAD_INTERVAL_MS) * LOAD_INTERVAL_MS
 
   return {
     // ----- Queries -----
@@ -594,8 +700,114 @@ export function createTetherHandlers(FixtureError) {
         const items = tenantRetained(t.id)
           .filter((r) => matches(r.topic))
           .sort((a, b) => (a.topic < b.topic ? -1 : 1))
-          .map((r) => ({ ...r }))
+          .map(projectRetained)
         return { items }
+      },
+    },
+
+    "retained.get": {
+      kind: "query",
+      handler: (params) => {
+        const t = loadTenant(params?.tenantId)
+        const topic = required("topic", params?.topic)
+        if (topic.includes("+") || topic.includes("#")) throw badRequest("topic must not contain wildcards")
+        if (topic.startsWith("$")) throw badRequest("$SYS topics are the broker's")
+        requireBroker()
+        const r = tenantRetained(t.id).find((x) => x.topic === topic)
+        if (!r) throw notFound(`nothing retained on "${topic}"`)
+        return projectRetainedMessage(r)
+      },
+    },
+
+    "subscriptions.list": {
+      kind: "query",
+      handler: (params) => {
+        const t = loadTenant(params?.tenantId)
+        requireBroker()
+        const only = str(params?.clientId)
+        const items = tenantClients(t.id)
+          .filter((c) => only === "" || c.clientId === only)
+          .flatMap(projectSubscriptions)
+          .sort((a, b) => (a.filter < b.filter ? -1 : a.filter > b.filter ? 1 : a.clientId < b.clientId ? -1 : 1))
+        return { items }
+      },
+    },
+
+    "quotas.get": {
+      kind: "query",
+      handler: (params) => {
+        tenantIdOf(params?.tenantId)
+        requireBroker()
+        const t = loadTenant(params?.tenantId)
+        const c = counters(t.id)
+        const l = t.limits
+        const burst = l.burst > 0 ? l.burst : l.messagesPerSecond > 0 ? Math.max(1, Math.ceil(l.messagesPerSecond)) : 0
+        const cap = l.maxSessionExpirySeconds > 0 ? Math.min(l.maxSessionExpirySeconds, BROKER_SESSION_EXPIRY) : BROKER_SESSION_EXPIRY
+        return {
+          tenantId: t.id,
+          nodeId: clustered() ? NODE_IDS[0] : "single",
+          limits: { ...l },
+          burst,
+          sessionExpirySeconds: cap,
+          connections: c.connected,
+          sessions: c.sessions,
+          messagesInPerSec: tenantRates(t.id, tenantClients(t.id).length, Date.now()).messagesInPerSec,
+          share: clustered() ? 1 / NODE_IDS.length : 1,
+        }
+      },
+    },
+
+    "rates.get": {
+      kind: "query",
+      handler: (params) => {
+        requireBroker()
+        const now = Date.now()
+        const raw = params?.tenantId
+        if ((raw !== undefined && raw !== null && raw !== "") || sessionTenant() !== null) {
+          const t = loadTenant(raw)
+          return { scope: "tenant", tenantId: t.id, at: iso(sampledAt(now)), ...tenantRates(t.id, tenantClients(t.id).length, now) }
+        }
+        return { scope: "cell", at: iso(sampledAt(now)), ...cellRates(now) }
+      },
+    },
+
+    "nodes.list": {
+      kind: "query",
+      handler: () => {
+        if (sessionTenant() !== null) throw denied("the node list is for operators")
+        requireBroker()
+        const now = Date.now()
+        const total = cellRates(now)
+        let connections = 0
+        let messagesIn = 0
+        let messagesOut = 0
+        for (const id of tether.tenants.keys()) {
+          const c = counters(id)
+          connections += c.connected
+          messagesIn += c.messagesIn
+          messagesOut += c.messagesOut
+        }
+        const row = (nodeId, self, part, lag) => {
+          const scale = (r) => Object.fromEntries(Object.entries(r).map(([k, v]) => [k, Math.round(v * part * 10) / 10]))
+          return {
+            nodeId,
+            self,
+            startedAt: iso(tether.startedAt + lag * 3600_000),
+            at: iso(sampledAt(now) - lag * 1000),
+            connections: Math.round(connections * part),
+            messagesIn: Math.round(messagesIn * part),
+            messagesOut: Math.round(messagesOut * part),
+            bytesIn: Math.round(messagesIn * part * 180),
+            bytesOut: Math.round(messagesOut * part * 150),
+            connectionSeconds: Math.round(connections * part * 3600),
+            rates: scale(total),
+          }
+        }
+        if (!clustered()) return { clustered: false, items: [row("single", true, 1, 0)] }
+        return {
+          clustered: true,
+          items: [row(NODE_IDS[0], true, 0.5, 0), row(NODE_IDS[1], false, 0.3, 1), row(NODE_IDS[2], false, 0.2, 2)],
+        }
       },
     },
 
@@ -767,7 +979,7 @@ export function createTetherHandlers(FixtureError) {
 
     "devices.roles.set": {
       kind: "command",
-      invalidates: DEVICE_INVALIDATES,
+      invalidates: [...DEVICE_INVALIDATES, "subscriptions.list"],
       handler: (params) => {
         const { t, d } = loadDevice(params?.tenantId, params?.deviceId)
         if (!Array.isArray(params?.roles)) throw badRequest("roles is required (use [] for none)")
@@ -836,7 +1048,7 @@ export function createTetherHandlers(FixtureError) {
 
     "roles.topics.set": {
       kind: "command",
-      invalidates: ROLE_INVALIDATES,
+      invalidates: [...ROLE_INVALIDATES, "subscriptions.list"],
       handler: (params) => {
         const t = loadTenant(params?.tenantId)
         const role = loadRole(t.id, params?.roleSlug)
@@ -856,7 +1068,7 @@ export function createTetherHandlers(FixtureError) {
 
     "clients.kick": {
       kind: "command",
-      invalidates: ["clients.list", "overview.stats"],
+      invalidates: SESSION_INVALIDATES,
       handler: (params) => {
         const t = loadTenant(params?.tenantId)
         requireBroker()
@@ -871,7 +1083,7 @@ export function createTetherHandlers(FixtureError) {
 
     "sessions.delete": {
       kind: "command",
-      invalidates: ["clients.list", "overview.stats"],
+      invalidates: SESSION_INVALIDATES,
       handler: (params) => {
         const t = loadTenant(params?.tenantId)
         requireBroker()
@@ -884,7 +1096,7 @@ export function createTetherHandlers(FixtureError) {
 
     "retained.delete": {
       kind: "command",
-      invalidates: ["retained.list", "overview.stats"],
+      invalidates: ["retained.list", "retained.get", "overview.stats"],
       handler: (params) => {
         const t = loadTenant(params?.tenantId)
         requireBroker()
