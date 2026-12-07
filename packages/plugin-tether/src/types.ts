@@ -3,9 +3,7 @@
  * `extension/contract/types.go` in the tether repo (and its llm.txt). Field
  * names are the Go JSON tags, camelCase. Times are RFC 3339 strings.
  *
- * Intents this package reads or sends today are typed in full. The rest of the
- * contract's shapes (devices, roles, clients, retained) are here too, because
- * the tenant tabs that arrive next read them and the shapes belong in one file.
+ * Every intent this package reads or sends is typed here, in one file.
  */
 
 /**
@@ -83,6 +81,104 @@ export interface Retained {
 }
 
 /**
+ * One subscription of one of a tenant's sessions (`subscriptions.list`). The
+ * filter is the one the device sent, without the tenant; a shared
+ * subscription keeps its `$share/<group>/` prefix. The MQTT 5 options are all
+ * zero for a 3.1.1 session.
+ */
+export interface Subscription {
+  clientId: string
+  filter: string
+  qos: number
+  noLocal: boolean
+  retainAsPublished: boolean
+  /** 0 sends retained messages on subscribe, 1 only on a new one, 2 never. */
+  retainHandling: number
+  /** The MQTT 5 subscription identifier. Absent for none. */
+  identifier?: number
+  /** An open connection on this node or, in a cell, on another one. */
+  connected: boolean
+}
+
+/**
+ * `retained.get`: one retained message with the head of its payload. `size`
+ * is the whole payload; `payload` is base64 of at most its first 64 KiB, and
+ * `truncated` says when there is more.
+ */
+export interface RetainedMessage {
+  topic: string
+  qos: number
+  size: number
+  payload: string
+  truncated: boolean
+  contentType?: string
+  /** The MQTT 5 payload format indicator: 1 says the payload is UTF-8. */
+  payloadFormat?: number
+}
+
+/** Per-second rates of traffic, from two samples one load interval apart. */
+export interface RateFigures {
+  messagesInPerSec: number
+  messagesOutPerSec: number
+  bytesInPerSec: number
+  bytesOutPerSec: number
+}
+
+/**
+ * `rates.get`. With a `tenantId` it is that tenant's rates over the cell
+ * (`scope: "tenant"`); an operator who names none gets every tenant's over
+ * every node (`scope: "cell"`). `at` is when the answering node read them.
+ */
+export interface Rates extends RateFigures {
+  scope: "cell" | "tenant"
+  tenantId?: string
+  at: string
+}
+
+/**
+ * `quotas.get`: a tenant's limits next to what it uses of each, counted the
+ * way the broker enforces them.
+ */
+export interface Quota {
+  tenantId: string
+  /** The node that answered. Sessions are its own. */
+  nodeId: string
+  limits: Limits
+  /** The burst the broker applies: the limit, or one second of the rate. */
+  burst: number
+  /** The longest session expiry a client is granted, in seconds. */
+  sessionExpirySeconds: number
+  /** Over the whole cell, which is what `maxConnections` counts. */
+  connections: number
+  /** On the answering node only: `maxSessions` is a limit per node. */
+  sessions: number
+  /** Over the whole cell, against `messagesPerSecond`. */
+  messagesInPerSec: number
+  /** The part of the rate and burst this node may spend: 1 outside a cell. */
+  share: number
+}
+
+/**
+ * One node of the cell as the answering node sees it (`nodes.list`, where the
+ * contract calls it Node, a name the DOM already has): itself live, every
+ * other node from its latest load report. Totals count from each node's own
+ * start, and `at` is the report's time on that node's clock.
+ */
+export interface BrokerNode {
+  nodeId: string
+  self: boolean
+  startedAt: string
+  at: string
+  connections: number
+  messagesIn: number
+  messagesOut: number
+  bytesIn: number
+  bytesOut: number
+  connectionSeconds: number
+  rates: RateFigures
+}
+
+/**
  * `overview.stats`. Without a `tenantId` it is the node total
  * (`scope: "node"`, `tenants` is the tenant count, every other count a sum).
  * With one it is that tenant's counters on this node, with no `tenants`.
@@ -136,6 +232,16 @@ export interface ClientsList {
 
 export interface RetainedList {
   items: Retained[]
+}
+
+export interface SubscriptionsList {
+  items: Subscription[]
+}
+
+/** `nodes.list`. A broker that runs alone is `clustered: false`, one row. */
+export interface NodesList {
+  clustered: boolean
+  items: BrokerNode[]
 }
 
 /** The answer of a command that returns nothing. */

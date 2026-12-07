@@ -3,6 +3,7 @@ import { resolvePluginState } from "@forge-go/dashboard-plugin"
 import type { Capabilities } from "@forge-go/dashboard-plugin"
 import tetherPlugin, {
   DeviceDetailPage,
+  NodesPage,
   OverviewPage,
   TenantDetailPage,
   TenantsPage,
@@ -51,13 +52,14 @@ describe("tetherPlugin", () => {
     expect(resolvePluginState(tetherPlugin, capabilities()).kind).toBe("hidden")
   })
 
-  it("puts Overview at / and Tenants at /tenants, in that order", () => {
+  it("puts Overview at /, Tenants at /tenants and Nodes at /nodes, in that order", () => {
     const nav = [...(tetherPlugin.nav ?? [])].sort(
       (a, b) => (a.priority ?? 0) - (b.priority ?? 0)
     )
     expect(nav.map((n) => [n.label, n.to])).toEqual([
       ["Overview", "/"],
       ["Tenants", "/tenants"],
+      ["Nodes", "/nodes"],
     ])
   })
 
@@ -74,6 +76,7 @@ describe("tetherPlugin", () => {
       tetherPlugin.routes.find((r) => r.path === path)?.element
     expect(element("/")).toBe(OverviewPage)
     expect(element("/tenants")).toBe(TenantsPage)
+    expect(element("/nodes")).toBe(NodesPage)
     expect(element("/tenants/:tenantId")).toBe(TenantDetailPage)
     expect(element("/tenants/:tenantId/devices/:deviceId")).toBe(
       DeviceDetailPage

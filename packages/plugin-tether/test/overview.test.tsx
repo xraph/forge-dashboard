@@ -135,4 +135,35 @@ describe("OverviewPage", () => {
     const link = await screen.findByRole("link", { name: /tenants/i })
     expect(link.getAttribute("href")).toBe("/tenants")
   })
+
+  it("shows the cell's live rates, asked for with no tenantId", async () => {
+    const { client, queries } = recordingClient({
+      "overview.stats": NODE,
+      "rates.get": {
+        scope: "cell",
+        at: "2026-10-22T08:00:00Z",
+        messagesInPerSec: 4,
+        messagesOutPerSec: 8,
+        bytesInPerSec: 0,
+        bytesOutPerSec: 0,
+      },
+    })
+    renderPage(OverviewPage, client)
+    await screen.findByRole("group", { name: "Cell rates" })
+    const reads = queries.filter((q) => q.intent === "rates.get")
+    expect(reads[0].params ?? {}).not.toHaveProperty("tenantId")
+    expect(screen.getByRole("heading", { name: "Live rates" })).toBeTruthy()
+  })
+
+  it("keeps the counters when the rates fail", async () => {
+    renderPage(OverviewPage, stubClient({ "overview.stats": NODE }))
+    await screen.findByText("Sessions")
+    expect(within(stat("Tenants")).getByText("3")).toBeTruthy()
+  })
+
+  it("links to the node list", async () => {
+    renderPage(OverviewPage, stubClient({ "overview.stats": NODE }))
+    const link = await screen.findByRole("link", { name: "View nodes" })
+    expect(link.getAttribute("href")).toBe("/nodes")
+  })
 })

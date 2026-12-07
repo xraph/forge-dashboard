@@ -15,8 +15,12 @@ import { Timestamp } from "@forge-go/dashboard-kit/components/timestamp"
 import { TetherBoundary } from "../components/boundary"
 import { ClientsPanel } from "./clients"
 import { DevicesPanel } from "./devices"
+import { QuotasPanel } from "./quotas"
+import { RetainedPanel } from "./retained"
 import { RolesPanel } from "./role-topics"
+import { SubscriptionsPanel } from "./subscriptions"
 import { Counters } from "../components/counters"
+import { LiveRates } from "../components/rates"
 import { formatCount, formatSeconds, tenantLabel } from "../format"
 import { useSession } from "../session"
 import type { Limits, Stats, Tenant } from "../types"
@@ -32,6 +36,9 @@ const TABS: {
   { value: "devices", label: "Devices", Panel: DevicesPanel },
   { value: "roles", label: "Roles & topics", Panel: RolesPanel },
   { value: "clients", label: "Clients", Panel: ClientsPanel },
+  { value: "subscriptions", label: "Subscriptions", Panel: SubscriptionsPanel },
+  { value: "retained", label: "Retained", Panel: RetainedPanel },
+  { value: "quotas", label: "Quotas", Panel: QuotasPanel },
 ]
 
 const ID = ({ children }: { children: string }) => (
@@ -131,6 +138,13 @@ export function TenantDetail({ tenantId }: { tenantId: string }) {
         </TetherBoundary>
       </Section>
 
+      <Section
+        title="Live rates"
+        description="This tenant's traffic across every node of the cell."
+      >
+        <LiveRates tenantId={tenantId} />
+      </Section>
+
       <Tabs defaultValue="devices">
         <TabsList variant="line">
           {TABS.map((tab) => (
@@ -140,8 +154,8 @@ export function TenantDetail({ tenantId }: { tenantId: string }) {
           ))}
         </TabsList>
         {/*
-          Base UI mounts only the selected panel, so the roles and clients
-          reads, and the clients poll, start when their tab is opened.
+          Base UI mounts only the selected panel, so each tab's reads, and the
+          polls of the live ones, start when the tab is opened.
         */}
         {TABS.map((tab) => (
           <TabsContent key={tab.value} value={tab.value}>
