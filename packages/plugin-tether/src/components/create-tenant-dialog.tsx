@@ -19,55 +19,9 @@ import {
 import { Input } from "@forge-go/dashboard-kit/components/input"
 import { Label } from "@forge-go/dashboard-kit/components/label"
 import { TetherCommandAlert } from "./boundary"
-import type { CreateTenantInput, Limits, Tenant } from "../types"
-
-const LIMIT_FIELDS: {
-  key: keyof Limits
-  label: string
-  whole: boolean
-}[] = [
-  { key: "maxConnections", label: "Max connections", whole: true },
-  { key: "messagesPerSecond", label: "Messages per second", whole: false },
-  { key: "burst", label: "Burst", whole: true },
-  {
-    key: "maxSessionExpirySeconds",
-    label: "Max session expiry (seconds)",
-    whole: true,
-  },
-  { key: "maxSessions", label: "Max sessions", whole: true },
-]
-
-/**
- * Reads the limit inputs. Empty is 0, which the broker takes as its default.
- * Returns the limits (null when nothing was set, so the payload leaves the
- * field off) or the first thing wrong, named after its field.
- */
-function readLimits(
-  raw: Record<keyof Limits, string>
-): { limits: Limits | null } | { problem: string } {
-  const limits: Limits = {
-    maxConnections: 0,
-    messagesPerSecond: 0,
-    burst: 0,
-    maxSessionExpirySeconds: 0,
-    maxSessions: 0,
-  }
-  let any = false
-  for (const field of LIMIT_FIELDS) {
-    const text = raw[field.key].trim()
-    if (text === "") continue
-    const n = Number(text)
-    if (!Number.isFinite(n) || n < 0) {
-      return { problem: `${field.label} must be zero or more.` }
-    }
-    if (field.whole && !Number.isInteger(n)) {
-      return { problem: `${field.label} must be a whole number.` }
-    }
-    limits[field.key] = n
-    if (n > 0) any = true
-  }
-  return { limits: any ? limits : null }
-}
+import { LimitFields, limitInputs, readLimits } from "./limit-fields"
+import type { LimitInputs } from "./limit-fields"
+import type { CreateTenantInput, Tenant } from "../types"
 
 export interface CreateTenantDialogProps {
   open: boolean
@@ -129,13 +83,7 @@ function CreateTenantForm({
   const [name, setName] = useState("")
   const [appId, setAppId] = useState("")
   const [externalId, setExternalId] = useState("")
-  const [limits, setLimits] = useState<Record<keyof Limits, string>>({
-    maxConnections: "",
-    messagesPerSecond: "",
-    burst: "",
-    maxSessionExpirySeconds: "",
-    maxSessions: "",
-  })
+  const [limits, setLimits] = useState<LimitInputs>(limitInputs)
   const [problem, setProblem] = useState<string | null>(null)
   // Set synchronously, so a second Enter in the same tick cannot slip past a
   // button that has not re-rendered as disabled yet.
@@ -154,7 +102,8 @@ function CreateTenantForm({
       appId: appId.trim(),
       externalId: externalId.trim(),
       name: name.trim(),
-      ...(read.limits && { limits: read.limits }),
+      // Left off when every limit is empty: the broker's defaults.
+      ...(read.any && { limits: read.limits }),
     }
     sending.current = true
     let result: Tenant | undefined
@@ -216,26 +165,11 @@ function CreateTenantForm({
           <p className="text-xs text-muted-foreground">
             Leave a limit empty for the broker&apos;s default.
           </p>
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            {LIMIT_FIELDS.map((field) => (
-              <Field key={field.key}>
-                <Label htmlFor={id(field.key)}>{field.label}</Label>
-                <Input
-                  id={id(field.key)}
-                  type="number"
-                  min={0}
-                  step={field.whole ? 1 : "any"}
-                  value={limits[field.key]}
-                  onChange={(e) =>
-                    setLimits((prev) => ({
-                      ...prev,
-                      [field.key]: e.target.value,
-                    }))
-                  }
-                />
-              </Field>
-            ))}
-          </div>
+          <LimitFields
+            idPrefix={id("limits")}
+            values={limits}
+            onChange={setLimits}
+          />
         </fieldset>
       </FieldGroup>
 

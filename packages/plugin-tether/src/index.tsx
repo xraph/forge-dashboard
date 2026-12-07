@@ -3,22 +3,35 @@ import {
   Building2Icon,
   HouseIcon,
   RadioTowerIcon,
+  ServerIcon,
 } from "@forge-go/dashboard-kit/icons"
 import { DeviceDetailPage } from "./pages/device-detail"
+import { NodesPage } from "./pages/nodes"
 import { OverviewPage } from "./pages/overview"
 import { TenantDetailPage } from "./pages/tenant-detail"
 import { TenantsPage } from "./pages/tenants"
 
-export { DeviceDetailPage, OverviewPage, TenantDetailPage, TenantsPage }
+export {
+  DeviceDetailPage,
+  NodesPage,
+  OverviewPage,
+  TenantDetailPage,
+  TenantsPage,
+}
 export {
   devicePath,
+  formatByteRate,
+  formatBytes,
   formatCount,
+  formatRate,
   formatSeconds,
+  formatUptime,
   limitsSummary,
   tenantPath,
 } from "./format"
 export type {
   Ack,
+  BrokerNode,
   Client,
   ClientsList,
   Credentials,
@@ -26,12 +39,19 @@ export type {
   Device,
   DevicesList,
   Limits,
+  NodesList,
+  Quota,
+  RateFigures,
+  Rates,
   Retained,
   RetainedList,
+  RetainedMessage,
   Role,
   RolesList,
   SessionInfo,
   Stats,
+  Subscription,
+  SubscriptionsList,
   Tenant,
   TenantsList,
   TopicRules,
@@ -51,10 +71,10 @@ export type {
  * is signed in, so a dashboard with auth off shows the pages' sign-in message
  * rather than data.
  *
- * The pages read `session.info` first. An operator gets the node overview and
- * the tenant list; a tenant user gets their own tenant's page at `/` and at
- * `/tenants`, because the nav is fixed here and cannot drop the Tenants entry
- * for one session.
+ * The pages read `session.info` first. An operator gets the node overview,
+ * the tenant list and the cell's nodes; a tenant user gets their own tenant's
+ * page at `/` and at `/tenants`, and a sentence at `/nodes`, because the nav
+ * is fixed here and cannot drop an entry for one session.
  *
  * No `requires` range: a range the host skips for a contributor that reports
  * no version reads as a guarantee and enforces nothing.
@@ -67,10 +87,12 @@ export const tetherPlugin = definePlugin({
   nav: [
     { label: "Overview", to: "/", priority: 10, icon: <HouseIcon /> },
     { label: "Tenants", to: "/tenants", priority: 20, icon: <Building2Icon /> },
+    { label: "Nodes", to: "/nodes", priority: 30, icon: <ServerIcon /> },
   ],
   routes: [
     { path: "/", element: OverviewPage },
     { path: "/tenants", element: TenantsPage },
+    { path: "/nodes", element: NodesPage },
     // No nav entry: a sidebar link to "a tenant" with none chosen points
     // nowhere. It is reached from the list's name links.
     { path: "/tenants/:tenantId", element: TenantDetailPage },

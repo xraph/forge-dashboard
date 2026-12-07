@@ -128,7 +128,14 @@ describe("TenantDetailPage", () => {
     )
     await screen.findByRole("heading", { name: "Globex" })
     const tabs = screen.getAllByRole("tab").map((t) => t.textContent)
-    expect(tabs).toEqual(["Devices", "Roles & topics", "Clients"])
+    expect(tabs).toEqual([
+      "Devices",
+      "Roles & topics",
+      "Clients",
+      "Subscriptions",
+      "Retained",
+      "Quotas",
+    ])
     expect(
       screen.getByRole("tab", { name: "Devices" }).getAttribute("aria-selected")
     ).toBe("true")
@@ -237,5 +244,28 @@ describe("TenantDetailPage", () => {
     )
     const back = await screen.findByRole("link", { name: /all tenants/i })
     expect(back.getAttribute("href")).toBe("/tenants")
+  })
+
+  it("shows the tenant's live rates", async () => {
+    const { client, queries } = recordingClient({
+      "tenants.get": GLOBEX,
+      "overview.stats": STATS,
+      "devices.list": DEVICES,
+      "rates.get": {
+        scope: "tenant",
+        tenantId: "ttnt_02globex",
+        at: "2026-10-22T08:00:00Z",
+        messagesInPerSec: 4,
+        messagesOutPerSec: 8,
+        bytesInPerSec: 0,
+        bytesOutPerSec: 0,
+      },
+    })
+    renderPage(TenantDetailPage, client, PARAMS)
+    await screen.findByRole("group", { name: "Tenant rates" })
+    expect(queries).toContainEqual({
+      intent: "rates.get",
+      params: { tenantId: "ttnt_02globex" },
+    })
   })
 })
